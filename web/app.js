@@ -288,7 +288,7 @@ async function loadTerrain3d() {
     const buf = await fetch(`/${S.distro}/worlds/${w.id}/heights.bin`).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer() });
     const h = new Float32Array(buf), g = new THREE.PlaneGeometry(w.size, w.size, w.res - 1, w.res - 1); g.rotateX(-Math.PI / 2);
     const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, h[i]); g.computeVertexNormals();
-    const tex = new THREE.TextureLoader().load(`/${S.distro}/worlds/${w.id}/texture.jpg`);
+    const tex = new THREE.TextureLoader().load(`/${S.distro}/worlds/${w.id}/texture.jpg`); tex.anisotropy = R3.renderer.capabilities.getMaxAnisotropy();  // keeps roads sharp at low camera angles
     if (R3.terrain) { R3.scene.remove(R3.terrain); R3.terrain.geometry.dispose() }
     R3.terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex })); R3.scene.add(R3.terrain);
     R3.cam.position.set(-w.size * 0.45, w.range + w.size * 0.4, w.size * 0.55); R3.ctl.target.set(0, w.center_h, 0); R3.follow = true; R3.framed = false;

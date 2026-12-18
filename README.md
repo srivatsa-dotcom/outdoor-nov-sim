@@ -46,7 +46,7 @@ docker compose exec humble bash -c "source /opt/ros/humble/setup.bash && gz sim 
 
 1. **Field.** Click *Use my live location*, tap the map, or paste `lat, lon` or a full Google Maps link (the place pin is used, not the map view's centre). Pick the area size and click *Build terrain here*.
    - Elevation comes from AWS Terrain Tiles (free, no key). It's about 5 m resolution in most places, better in parts of the US.
-   - Ground imagery comes from Esri World Imagery. Check Esri's terms for your use, or set `IMAGERY=none` to use a plain grass texture.
+   - Ground imagery comes from Esri World Imagery at street level (zoom 19, about 0.3 m per pixel, sharp enough to see roads and lane markings) for fields up to about 1 km; bigger fields use a coarser zoom. Check Esri's terms for your use, or set `IMAGERY=none` to use a plain grass texture.
    - Buildings come from Overture Maps (OpenStreetMap + Google Open Buildings + Microsoft footprints, free, no key) as solid blocks in Gazebo and the 3D view, with a fallback to the OSM Overpass API. Heights use the source's height or floor count, or 7 m when unknown. The robot spawns on open ground nearest the pin.
    - **Google 3D tab** (optional): Google's photorealistic 3D city in the browser with the live robot and goal drawn on it. Paste a Google Maps Platform API key with the **Map Tiles API** enabled, restricted to `http://localhost:8080/*`. The key is kept in your browser only. Google bills use beyond its free monthly allowance. Google's terms don't allow copying these tiles into other tools, so Gazebo uses the footprint buildings above.
    - The world gets real GPS coordinates (`spherical_coordinates`), so the `/navsat` sensor reports true latitude and longitude.

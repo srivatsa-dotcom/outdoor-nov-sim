@@ -48,10 +48,12 @@ def fetch(url):
 
 
 def mosaic(tmpl, z, xs, ys, mode):
+    from concurrent.futures import ThreadPoolExecutor
     img = Image.new(mode, (256 * len(xs), 256 * len(ys)))
-    for j, y in enumerate(ys):
-        for i, x in enumerate(xs):
-            img.paste(Image.open(BytesIO(fetch(tmpl.format(z=z, x=x, y=y)))).convert(mode), (256 * i, 256 * j))
+    cells = [(i, j, x, y) for j, y in enumerate(ys) for i, x in enumerate(xs)]
+    with ThreadPoolExecutor(8) as pool:  # street-level imagery is a few hundred tiles
+        for (i, j, _, _), data in zip(cells, pool.map(lambda c: fetch(tmpl.format(z=z, x=c[2], y=c[3])), cells)):
+            img.paste(Image.open(BytesIO(data)).convert(mode), (256 * i, 256 * j))
     return img
 
 
@@ -253,14 +255,14 @@ def build(lat, lon, size, imagery=None, log=print):
     Image.new("RGB", (64, 64), (128, 128, 255)).save(f"{out}/normal.png")
 
     # imagery texture covering the same square
-    tex_px = 2048 if size > 600 else 1024
+    tex_px = 4096  # ~0.12 m/px on a 500 m field, so roads and street markings stay sharp
     tex_note = "none"
     if imagery in IMAGERY:
         try:
             zi = zoom_for(lat, size / tex_px, 19)
             while True:
                 ixs, iys = tile_range(lat, lon, half, zi)
-                if len(ixs) * len(iys) <= 100 or zi <= 10:
+                if len(ixs) * len(iys) <= 400 or zi <= 10:  # zoom 19 (~0.3 m/px) up to about a 1 km field
                     break
                 zi -= 1
             log(f"Imagery: {len(ixs)*len(iys)} tiles at zoom {zi}")
