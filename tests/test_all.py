@@ -64,6 +64,28 @@ class Worlds(unittest.TestCase):
         self.assertAlmostEqual(y, -45.0, places=6)
 
 
+class Buildings(unittest.TestCase):
+    def test_osm_parse_world_and_spawn(self):
+        meta = fake_world("bworld")
+        sq = lambda cx, cy, r: [{"lat": la, "lon": lo} for la, lo in (terrain.to_geo(46.8, -71.2, cx + dx, cy + dy) for dx, dy in [(-r, -r), (r, -r), (r, r), (-r, r), (-r, -r)])]
+        osm = {"elements": [{"geometry": sq(0, 0, 5), "tags": {"building:levels": "3"}},     # the pinned house
+                            {"geometry": sq(30, 0, 4), "tags": {"height": "12 m"}},
+                            {"geometry": sq(0, 99, 5), "tags": {}},                         # cut by the edge: dropped
+                            {"geometry": sq(-30, 0, 4), "tags": {}}]}
+        b = terrain.parse_buildings(osm, 46.8, -71.2, 100)
+        self.assertEqual([x["h"] for x in b], [9.6, 12.0, terrain.DEFAULT_BUILDING_H])
+        self.assertTrue(terrain.inside((0, 0), b[0]["pts"]))
+        x, y = terrain.free_spot(b)
+        self.assertFalse(any(terrain.inside((x, y), q["pts"]) for q in b))
+        self.assertGreaterEqual(math.hypot(x, y), 7 - 0.01)  # outside the 10 m house plus 2 m clearance
+        json.dump(b, open(f"{TMP}/worlds/bworld/buildings.json", "w"))
+        w = ET.fromstring(terrain.world_sdf(meta, "").split("?>", 1)[1]).find("world")
+        self.assertEqual(len(w.findall("model[@name='buildings']/link/collision/geometry/polyline")), 3)
+        snippet = sim.prepare("bworld", "skid4")
+        pose = ET.parse(f"{sim.RUN}/world.sdf").getroot().find("world/model[@name='robot']/pose").text.split()
+        self.assertEqual((round(float(pose[0]), 2), round(float(pose[1]), 2)), (round(x, 2), round(y, 2)))
+
+
 class Robots(unittest.TestCase):
     def test_install_sdf_with_manifest(self):
         r = robots.install(make_zip({"rover/model.sdf": "<sdf version='1.9'><model name='x'/></sdf>",

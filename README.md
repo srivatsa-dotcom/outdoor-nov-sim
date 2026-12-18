@@ -44,9 +44,10 @@ docker compose exec humble bash -c "source /opt/ros/humble/setup.bash && gz sim 
 
 ## Use it
 
-1. **Field.** Click *Use my live location*, tap the map, or paste `lat, lon` or a full Google Maps link. Pick the area size and click *Build terrain here*.
+1. **Field.** Click *Use my live location*, tap the map, or paste `lat, lon` or a full Google Maps link (the place pin is used, not the map view's centre). Pick the area size and click *Build terrain here*.
    - Elevation comes from AWS Terrain Tiles (free, no key). It's about 5 m resolution in most places, better in parts of the US.
    - Ground imagery comes from Esri World Imagery. Check Esri's terms for your use, or set `IMAGERY=none` to use a plain grass texture.
+   - Buildings come from OpenStreetMap (Overpass API) as solid blocks in Gazebo and the 3D view. Heights use OSM `height` or `building:levels`, or 7 m when untagged. The robot spawns on open ground nearest the pin.
    - The world gets real GPS coordinates (`spherical_coordinates`), so the `/navsat` sensor reports true latitude and longitude.
 2. **Robot.** Pick a built-in robot or upload your own (see below).
 3. **Simulation.** Click *Start in Gazebo*. Open *Gazebo log* if something goes wrong.
@@ -105,7 +106,7 @@ Use `ROS_DOMAIN_ID=11` for Humble and `12` for Jazzy.
 
 - Navigation drives straight toward the goal and steers around obstacles its lidar sees. There is no global path planner over the terrain yet.
 - Localisation uses Gazebo ground truth. For a realistic GPS stack, add `robot_localization` (navsat_transform) and Nav2's GPS waypoint follower on `/navsat` and `/imu`.
-- Terrain has no trees or buildings. OpenStreetMap features would be the next step.
+- Building heights are estimates where OSM has no tags, and buildings missing from OSM won't appear. Trees are not added yet.
 - Without a GPU, the lidar renders in software, so it is slower.
 
 ## Tests

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import urllib.parse
 import urllib.request
 from io import BytesIO
 
@@ -79,6 +80,87 @@ def world_id(lat, lon, size):
     return re.sub(r"[^0-9a-z_.-]", "", f"{lat:.5f}_{lon:.5f}_{int(size)}m".replace("-", "m"))
 
 
+OVERPASS = "https://overpass-api.de/api/interpreter"
+DEFAULT_BUILDING_H = 7.0  # shortcut: most OSM buildings here lack height tags; ~2 floors. Upgrade with a local building-height dataset.
+
+
+def fetch_buildings(lat, lon, half, log=print):
+    """OpenStreetMap building footprints in the square, as ENU polygons with heights."""
+    (s, w), (n, e) = to_geo(lat, lon, -half, -half), to_geo(lat, lon, half, half)
+    q = f'[out:json][timeout:90];way["building"]({s},{w},{n},{e});out geom;'
+    data = urllib.parse.urlencode({"data": q}).encode()
+    os.makedirs(f"{DATA}/cache", exist_ok=True)
+    path = f"{DATA}/cache/osm-{hashlib.sha1(q.encode()).hexdigest()}"
+    if os.path.exists(path):
+        body = open(path, "rb").read()
+    else:
+        with urllib.request.urlopen(urllib.request.Request(OVERPASS, data=data, headers=HEADERS), timeout=120) as r:
+            body = r.read()
+        open(path, "wb").write(body)
+    return parse_buildings(json.loads(body), lat, lon, half)
+
+
+def parse_buildings(osm, lat, lon, half):
+    out = []
+    # shortcut: multipolygon relations (courtyard buildings) are skipped; add them if large complexes go missing.
+    for el in osm.get("elements", []):
+        pts = [to_enu(lat, lon, g["lat"], g["lon"]) for g in el.get("geometry", [])]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        if len(pts) < 3 or not all(abs(x) <= half and abs(y) <= half for x, y in pts):
+            continue  # drop buildings cut by the square's edge
+        if abs(poly_area(pts)) < 4:
+            continue
+        t = el.get("tags", {})
+        h = _num(t.get("height")) or (_num(t.get("building:levels")) or 0) * 3.2 or DEFAULT_BUILDING_H
+        out.append({"pts": [[round(x, 2), round(y, 2)] for x, y in pts], "h": round(min(h, 300), 1)})
+    return out[:3000]
+
+
+def _num(v):
+    try:
+        return float(str(v).split()[0].replace("m", ""))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def poly_area(pts):
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1])) / 2
+
+
+def inside(pt, pts):
+    x, y = pt
+    hit = False
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            hit = not hit
+    return hit
+
+
+def free_spot(buildings, clearance=2.0, limit=60):
+    """Nearest point to the origin at least `clearance` m from every building (spiral search)."""
+    def ok(p):
+        for b in buildings:
+            if inside(p, b["pts"]) or any(math.dist(p, q) < clearance for q in b["pts"]):
+                return False
+            # also keep clear of the middle of long walls
+            for (x1, y1), (x2, y2) in zip(b["pts"], b["pts"][1:] + b["pts"][:1]):
+                dx, dy = x2 - x1, y2 - y1
+                L = dx * dx + dy * dy or 1
+                t = max(0, min(1, ((p[0] - x1) * dx + (p[1] - y1) * dy) / L))
+                if math.dist(p, (x1 + t * dx, y1 + t * dy)) < clearance:
+                    return False
+        return True
+    buildings = [b for b in buildings if any(math.hypot(x, y) < limit + 50 for x, y in b["pts"])]
+    for r in range(0, limit):
+        for k in range(max(1, int(2 * math.pi * r / 1.0))):
+            a = 2 * math.pi * k / max(1, int(2 * math.pi * r / 1.0))
+            p = (r * math.cos(a), r * math.sin(a))
+            if ok(p):
+                return p
+    return (0.0, 0.0)
+
+
 def build(lat, lon, size, imagery=None, log=print):
     if not (-85 <= lat <= 85 and -180 <= lon <= 180 and 50 <= size <= 3000):
         raise ValueError("lat must be within ±85, lon within ±180, size 50–3000 m")
@@ -128,9 +210,17 @@ def build(lat, lon, size, imagery=None, log=print):
     if tex_note == "none":
         Image.new("RGB", (64, 64), (86, 120, 70)).save(f"{out}/texture.jpg")
 
+    buildings = []
+    try:
+        buildings = fetch_buildings(lat, lon, half, log)
+        log(f"Buildings: {len(buildings)} from OpenStreetMap")
+    except Exception as e:  # buildings are optional; bare terrain still works
+        log(f"Buildings unavailable ({e}); terrain only")
+    json.dump(buildings, open(f"{out}/buildings.json", "w"))
+
     c = res // 2
     meta = {"id": wid, "lat": lat, "lon": lon, "size": size, "res": res, "min_elev": lo, "max_elev": hi,
-            "range": rng, "center_h": float(h[c, c] - lo), "imagery": tex_note}
+            "range": rng, "center_h": float(h[c, c] - lo), "imagery": tex_note, "buildings": len(buildings)}
     json.dump(meta, open(f"{out}/meta.json", "w"))
     log(f"World {wid}: {size} m square, elevation {lo:.1f}–{hi:.1f} m")
     return meta
@@ -147,6 +237,24 @@ def height_at(meta, heights, x, y):
     c = (x + s / 2) / s * (res - 1)
     r = (s / 2 - y) / s * (res - 1)
     return float(bilinear(heights.reshape(res, res), np.array([c]), np.array([r]))[0])
+
+
+def buildings_sdf(meta):
+    d = f"{DATA}/worlds/{meta['id']}"
+    if not os.path.exists(f"{d}/buildings.json"):
+        return ""
+    heights = np.fromfile(f"{d}/heights.bin", "<f4")
+    parts = []
+    for i, b in enumerate(json.load(open(f"{d}/buildings.json"))):
+        base = min(height_at(meta, heights, x, y) for x, y in b["pts"]) - 1.0  # sink 1 m so no gap on slopes
+        pts = "".join(f"<point>{x} {y}</point>" for x, y in b["pts"])
+        geom = f"<polyline>{pts}<height>{b['h'] + 1.0}</height></polyline>"
+        parts.append(f'<collision name="b{i}"><pose>0 0 {base:.2f} 0 0 0</pose><geometry>{geom}</geometry></collision>'
+                     f'<visual name="b{i}"><pose>0 0 {base:.2f} 0 0 0</pose><geometry>{geom}</geometry>'
+                     '<material><ambient>0.85 0.82 0.76 1</ambient><diffuse>0.85 0.82 0.76 1</diffuse></material></visual>')
+    if not parts:
+        return ""
+    return f'<model name="buildings"><static>true</static><link name="link">{"".join(parts)}</link></model>'
 
 
 def world_sdf(meta, robot_sdf):
@@ -176,6 +284,7 @@ def world_sdf(meta, robot_sdf):
     <visual name="v"><geometry><heightmap><use_terrain_paging>false</use_terrain_paging>
       <texture><diffuse>{d}/texture.jpg</diffuse><normal>{d}/normal.png</normal><size>{s}</size></texture>{hm}</heightmap></geometry></visual>
   </link></model>
+  {buildings_sdf(meta)}
   {robot_sdf}
 </world>
 </sdf>

@@ -45,19 +45,21 @@ def prepare(world_id, robot_id):
     if not robot:
         raise ValueError("Unknown robot")
     heights = np.fromfile(f"{DATA}/worlds/{world_id}/heights.bin", "<f4")
-    gz0 = terrain.height_at(meta, heights, 0, 0)
+    bpath = f"{DATA}/worlds/{world_id}/buildings.json"
+    sx, sy = terrain.free_spot(json.load(open(bpath))) if os.path.exists(bpath) else (0.0, 0.0)
+    gz0 = terrain.height_at(meta, heights, sx, sy)
     spawn = []
     if robot["builtin"]:
-        snippet, joints, gz_cmd = models.robot_xml(robot_id, 0, 0, gz0)
+        snippet, joints, gz_cmd = models.robot_xml(robot_id, sx, sy, gz0)
     else:
         joints = []
         gz_cmd = robot["cmd_topic"]
         z = gz0 + robot["spawn_z"]
         if robot["format"] == "sdf":
-            snippet = f"<include><uri>{os.path.dirname(robot['file'])}</uri><name>robot</name><pose>0 0 {z:.3f} 0 0 0</pose></include>"
+            snippet = f"<include><uri>{os.path.dirname(robot['file'])}</uri><name>robot</name><pose>{sx:.2f} {sy:.2f} {z:.3f} 0 0 0</pose></include>"
         else:
             snippet = ""
-            spawn = ["ros2", "run", "ros_gz_sim", "create", "-world", "field", "-file", robot["file"], "-name", "robot", "-z", f"{z:.3f}"]
+            spawn = ["ros2", "run", "ros_gz_sim", "create", "-world", "field", "-file", robot["file"], "-name", "robot", "-x", f"{sx:.2f}", "-y", f"{sy:.2f}", "-z", f"{z:.3f}"]
     os.makedirs(RUN, exist_ok=True)
     open(f"{RUN}/world.sdf", "w").write(terrain.world_sdf(meta, snippet))
     json.dump(bridge_entries(robot, joints, gz_cmd), open(f"{RUN}/bridge.yaml", "w"), indent=1)  # JSON is valid YAML

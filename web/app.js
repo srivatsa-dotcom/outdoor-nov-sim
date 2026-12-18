@@ -59,7 +59,8 @@ $('locate').onclick = () => {
 };
 // paste coordinates or a Google Maps link
 function parseLatLon(t) {
-  const pats = [/@(-?\d+\.\d+),(-?\d+\.\d+)/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /[?&](?:q|ll|query|center|destination)=(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/, /^\s*(-?\d+\.?\d*)\s*[, ]\s*(-?\d+\.?\d*)\s*$/];
+  // the place pin (!3d…!4d…) comes before @lat,lon, which is only the map view's centre
+  const pats = [/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /@(-?\d+\.\d+),(-?\d+\.\d+)/, /[?&](?:q|ll|query|center|destination)=(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/, /^\s*(-?\d+\.?\d*)\s*[, ]\s*(-?\d+\.?\d*)\s*$/];
   for (const p of pats) { const m = t.match(p); if (m) { const la = +m[1], lo = +m[2]; if (Math.abs(la) <= 85 && Math.abs(lo) <= 180) return [la, lo] } }
   return null;
 }
@@ -84,7 +85,7 @@ async function loadWorlds() {
 $('worlds').onchange = () => { const w = S.worlds.find(w => w.id === $('worlds').value); if (w) useWorld(w, true) };
 function useWorld(w, fly) {
   S.world = w; store.set('world', w.id);
-  $('worldNote').textContent = `Field ready: ${w.size} m square, ground ${w.min_elev.toFixed(0)}–${w.max_elev.toFixed(0)} m above sea level${w.imagery === 'none' ? ', plain texture (imagery unavailable)' : ''}.`;
+  $('worldNote').textContent = `Field ready: ${w.size} m square, ground ${w.min_elev.toFixed(0)}–${w.max_elev.toFixed(0)} m above sea level${w.imagery === 'none' ? ', plain texture (imagery unavailable)' : ''}${w.buildings != null ? `, ${w.buildings} buildings` : ', no buildings (rebuild to add them)'}.`;
   if (fly) { S.pin = [w.lat, w.lon]; pinMk.setLatLng(S.pin).addTo(map); $('size').value = String(w.size); drawArea(); map.setView(S.pin, 17) }
   loadTerrain3d();
 }
@@ -292,7 +293,20 @@ async function loadTerrain3d() {
     R3.terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex })); R3.scene.add(R3.terrain);
     R3.cam.position.set(-w.size * 0.45, w.range + w.size * 0.4, w.size * 0.55); R3.ctl.target.set(0, w.center_h, 0); R3.follow = true; R3.framed = false;
     $('threeEmpty').hidden = true;
+    loadBuildings3d(w, h);
   } catch (e) { log(`3D terrain failed to load: ${e.message}`) }
+}
+async function loadBuildings3d(w, h) {
+  if (R3.buildings) { R3.scene.remove(R3.buildings); R3.buildings.traverse(o => o.geometry?.dispose()) }
+  const list = await fetch(`/${S.distro}/worlds/${w.id}/buildings.json`).then(r => r.ok ? r.json() : []).catch(() => []);
+  const g = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ color: '#e3dccd' }), n = w.res - 1;
+  const hAt = (x, y) => { const c = Math.round((x + w.size / 2) / w.size * n), r = Math.round((w.size / 2 - y) / w.size * n); return h[Math.max(0, Math.min(n, r)) * w.res + Math.max(0, Math.min(n, c))] || 0 };
+  for (const b of list) {
+    const shape = new THREE.Shape(b.pts.map(([x, y]) => new THREE.Vector2(x, y)));
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: b.h + 1, bevelEnabled: false }); geo.rotateX(-Math.PI / 2); // shape y (north) -> -z
+    const m = new THREE.Mesh(geo, mat); m.position.y = Math.min(...b.pts.map(([x, y]) => hAt(x, y))) - 1; g.add(m);
+  }
+  R3.buildings = g; R3.scene.add(g);
 }
 function botMesh(type) {
   const g = new THREE.Group(), m = c => new THREE.MeshLambertMaterial({ color: c }), add = (geo, c, x, y, z) => { const o = new THREE.Mesh(geo, m(c)); o.position.set(x, y, z); g.add(o); return o };
