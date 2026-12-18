@@ -7,6 +7,7 @@ const M_PER_DEG = 111320;
 
 // ---------- helpers ----------
 const api = (path, opt) => fetch(`/${S.distro}/${path}`, opt).then(async r => {
+  if (r.status === 502 || r.status === 504) throw new Error(`the ROS 2 ${cap(S.distro)} container isn't running. Start it with: docker compose up --build ${S.distro}`);
   const j = await r.json().catch(() => ({ error: `${r.status} ${r.statusText}` }));
   if (!r.ok) throw new Error(j.error || r.statusText); return j });
 const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
