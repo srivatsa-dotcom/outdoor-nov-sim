@@ -85,7 +85,7 @@ async function loadWorlds() {
 $('worlds').onchange = () => { const w = S.worlds.find(w => w.id === $('worlds').value); if (w) useWorld(w, true) };
 function useWorld(w, fly) {
   S.world = w; store.set('world', w.id);
-  $('worldNote').textContent = `Field ready: ${w.size} m square, ground ${w.min_elev.toFixed(0)}–${w.max_elev.toFixed(0)} m above sea level${w.imagery === 'none' ? ', plain texture (imagery unavailable)' : ''}${w.buildings != null ? `, ${w.buildings} buildings` : ', no buildings (rebuild to add them)'}.`;
+  $('worldNote').textContent = `Field ready: ${w.size} m square, ground ${w.min_elev.toFixed(0)}–${w.max_elev.toFixed(0)} m above sea level${w.imagery === 'none' ? ', plain texture (imagery unavailable)' : ''}${w.buildings != null ? `, ${w.buildings} buildings` : ', no buildings (rebuild to add them)'}${w.roads ? `, ${w.roads} road surfaces` : ''}.`;
   if (fly) { S.pin = [w.lat, w.lon]; pinMk.setLatLng(S.pin).addTo(map); $('size').value = String(w.size); drawArea(); map.setView(S.pin, 17) }
   loadTerrain3d();
 }
@@ -293,7 +293,7 @@ async function loadTerrain3d() {
     R3.terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex })); R3.scene.add(R3.terrain);
     R3.cam.position.set(-w.size * 0.45, w.range + w.size * 0.4, w.size * 0.55); R3.ctl.target.set(0, w.center_h, 0); R3.follow = true; R3.framed = false;
     $('threeEmpty').hidden = true;
-    S.heights = h; loadBuildings3d(w, h);
+    S.heights = h; loadBuildings3d(w, h); loadRoads3d(w, h);
   } catch (e) { log(`3D terrain failed to load: ${e.message}`) }
 }
 async function loadBuildings3d(w, h) {
@@ -307,6 +307,28 @@ async function loadBuildings3d(w, h) {
     const m = new THREE.Mesh(geo, mat); m.position.y = Math.min(...b.pts.map(([x, y]) => hAt(x, y))) - 1; g.add(m);
   }
   R3.buildings = g; R3.scene.add(g);
+}
+async function loadRoads3d(w, h) {
+  if (R3.roads) { R3.scene.remove(R3.roads); R3.roads.traverse(o => o.geometry?.dispose()) }
+  const list = await fetch(`/${S.distro}/worlds/${w.id}/roads.json`).then(r => r.ok ? r.json() : []).catch(() => []);
+  const n = w.res - 1, H = (r, c) => h[Math.max(0, Math.min(n, r)) * w.res + Math.max(0, Math.min(n, c))] || 0;
+  const hAt = (x, y) => { const c = (x + w.size / 2) / w.size * n, r = (w.size / 2 - y) / w.size * n, c0 = Math.floor(c), r0 = Math.floor(r), fc = c - c0, fr = r - r0;
+    return H(r0, c0) * (1 - fc) * (1 - fr) + H(r0, c0 + 1) * fc * (1 - fr) + H(r0 + 1, c0) * (1 - fc) * fr + H(r0 + 1, c0 + 1) * fc * fr };
+  const T = 4, g = new THREE.Group(), maxAniso = R3.renderer.capabilities.getMaxAnisotropy(), mats = {};
+  const mat = k => mats[k] ||= (() => { const t = new THREE.TextureLoader().load(`/${S.distro}/worlds/${w.id}/${k}.png`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = maxAniso;
+    return new THREE.MeshLambertMaterial({ map: t, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }) })();
+  for (const rd of list) {  // same strip as the Gazebo roads.obj: 3 cm over the ground, texture repeats every 4 m
+    const pos = [], uv = [], idx = [], half = rd.w / 2; let along = 0;
+    rd.pts.forEach(([x, y], j) => {
+      const a = rd.pts[Math.max(j - 1, 0)], b = rd.pts[Math.min(j + 1, rd.pts.length - 1)], dx = b[0] - a[0], dy = b[1] - a[1], ln = Math.hypot(dx, dy) || 1;
+      if (j) along += Math.hypot(x - rd.pts[j - 1][0], y - rd.pts[j - 1][1]);
+      for (const sx of [-1, 1]) { const px = x - sx * dy / ln * half, py = y + sx * dx / ln * half; pos.push(px, hAt(px, py) + 0.03, -py); uv.push((sx + 1) / 2 * rd.w / T, along / T) }
+      if (j) { const q = 2 * (j - 1); idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3) }  // counter-clockwise from above, so the face points up
+    });
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx); geo.computeVertexNormals();
+    g.add(new THREE.Mesh(geo, mat(rd.mat)));
+  }
+  R3.roads = g; R3.scene.add(g);
 }
 function botMesh(type) {
   const g = new THREE.Group(), m = c => new THREE.MeshLambertMaterial({ color: c }), add = (geo, c, x, y, z) => { const o = new THREE.Mesh(geo, m(c)); o.position.set(x, y, z); g.add(o); return o };

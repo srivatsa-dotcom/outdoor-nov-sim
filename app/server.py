@@ -24,7 +24,8 @@ import terrain
 
 DATA = os.environ.get("DATA", "/data")
 MAX_JSON, MAX_ZIP = 1 << 20, 300 << 20
-FILES = {"heights.bin": "application/octet-stream", "texture.jpg": "image/jpeg", "meta.json": "application/json", "buildings.json": "application/json"}
+FILES = {"heights.bin": "application/octet-stream", "texture.jpg": "image/jpeg", "meta.json": "application/json", "buildings.json": "application/json",
+         "roads.json": "application/json", "concrete.png": "image/png", "asphalt.png": "image/png", "dirt.png": "image/png"}
 
 
 class Handler(BaseHTTPRequestHandler):

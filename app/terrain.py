@@ -89,9 +89,9 @@ DEFAULT_BUILDING_H = 7.0  # shortcut: most OSM buildings here lack height tags; 
 OVERTURE_BUCKET = "overturemaps-us-west-2"
 
 
-def overture_osm_like(lat, lon, half, log=print):
-    """Buildings from Overture Maps (OpenStreetMap + Google Open Buildings + Microsoft), shaped like an
-    Overpass answer so parse_buildings handles both. Reads only the parquet row groups that touch the square."""
+def overture(kind, cols, convert, lat, lon, half, log=print, keep=None):
+    """Rows of an Overture Maps theme (e.g. "buildings/type=building") that touch the square, passed through
+    convert and cached as JSON. Reads only the parquet row groups that touch the square."""
     import pyarrow.compute as pc
     import pyarrow.dataset as ds
     import pyarrow.fs as pafs
@@ -100,20 +100,58 @@ def overture_osm_like(lat, lon, half, log=print):
         root = ET.fromstring(r.read())
     rel = sorted(e.text for e in root.iter() if e.tag.endswith("Prefix") and e.text and e.text.count("/") == 2)[-1]
     (s, w), (n, e) = to_geo(lat, lon, -half, -half), to_geo(lat, lon, half, half)
-    path = f"{DATA}/cache/overture-{hashlib.sha1(f'{rel}{s}{w}{n}{e}'.encode()).hexdigest()}.json"
+    path = f"{DATA}/cache/overture-{hashlib.sha1(f'{kind}{rel}{s}{w}{n}{e}'.encode()).hexdigest()}.json"
     if os.path.exists(path):
         return json.load(open(path))
-    log(f"Buildings: querying Overture Maps {rel.split('/')[1]} (about 30 s)")
-    d = ds.dataset(f"{OVERTURE_BUCKET}/{rel}theme=buildings/type=building/", format="parquet",
+    log(f"Querying Overture Maps {rel.split('/')[1]} for {kind.split('/')[0]} (about 30 s)")
+    d = ds.dataset(f"{OVERTURE_BUCKET}/{rel}theme={kind}/", format="parquet",
                    filesystem=pafs.S3FileSystem(anonymous=True, region="us-west-2"))
     f = ((pc.field("bbox", "xmin") < e) & (pc.field("bbox", "xmax") > w) & (pc.field("bbox", "ymin") < n) & (pc.field("bbox", "ymax") > s))
-    els = []
-    for row in d.to_table(filter=f, columns=["geometry", "height", "num_floors"]).to_pylist():
-        tags = {k: str(v) for k, v in (("height", row["height"]), ("building:levels", row["num_floors"])) if v}
-        els += [{"geometry": [{"lat": y, "lon": x} for x, y in ring], "tags": tags} for ring in wkb_outer_rings(row["geometry"])]
-    out = {"elements": els}
+    if keep is not None:
+        f = f & keep(pc)
+    out = convert(d.to_table(filter=f, columns=cols).to_pylist())
     json.dump(out, open(path, "w"))
     return out
+
+
+def overture_osm_like(lat, lon, half, log=print):
+    """Buildings from Overture Maps (OpenStreetMap + Google Open Buildings + Microsoft), shaped like an
+    Overpass answer so parse_buildings handles both."""
+    def convert(rows):
+        els = []
+        for row in rows:
+            tags = {k: str(v) for k, v in (("height", row["height"]), ("building:levels", row["num_floors"])) if v}
+            els += [{"geometry": [{"lat": y, "lon": x} for x, y in ring], "tags": tags} for ring in wkb_outer_rings(row["geometry"])]
+        return {"elements": els}
+    return overture("buildings/type=building", ["geometry", "height", "num_floors"], convert, lat, lon, half, log)
+
+
+# Road widths (m) by Overture/OSM class. Foot and cycle paths are left out: they mostly run alongside roads and would overlap them.
+ROAD_W = {"motorway": 12, "trunk": 10, "primary": 9, "secondary": 8, "tertiary": 7, "unclassified": 5, "residential": 5,
+          "living_street": 4, "service": 3.5, "pedestrian": 4, "track": 3, "unknown": 4}
+UNPAVED = {"unpaved", "gravel", "dirt"}
+
+
+def fetch_roads(lat, lon, half, log=print):
+    """Road centrelines as {"pts": [[lon, lat], ...], "cls", "surface"} from Overture Maps (OpenStreetMap roads)."""
+    def convert(rows):
+        out = []
+        for r in rows:
+            surf = (r.get("road_surface") or [{}])[0].get("value") or ""
+            if r["class"] in ROAD_W:
+                out.append({"pts": wkb_line(r["geometry"]), "cls": r["class"], "surface": surf})
+        return out
+    return overture("transportation/type=segment", ["geometry", "class", "road_surface"], convert, lat, lon, half, log,
+                    keep=lambda pc: pc.field("subtype") == "road")
+
+
+def wkb_line(b):
+    """Points of a WKB LineString as (lon, lat)."""
+    import struct
+    le = "<" if b[0] == 1 else ">"
+    n = struct.unpack_from(le + "I", b, 5)[0]
+    pts = struct.unpack_from(le + "d" * 2 * n, b, 9)
+    return list(zip(pts[0::2], pts[1::2]))
 
 
 def wkb_outer_rings(b):
@@ -286,7 +324,15 @@ def build(lat, lon, size, imagery=None, log=print):
 
     c = res // 2
     meta = {"id": wid, "lat": lat, "lon": lon, "size": size, "res": res, "min_elev": lo, "max_elev": hi,
-            "range": rng, "center_h": float(h[c, c] - lo), "imagery": tex_note, "buildings": len(buildings)}
+            "range": rng, "center_h": float(h[c, c] - lo), "imagery": tex_note, "buildings": len(buildings), "roads": 0}
+    for f in ("roads.obj", "roads.json"):  # drop roads from an earlier build of this field
+        if os.path.exists(f"{out}/{f}"):
+            os.remove(f"{out}/{f}")
+    try:
+        meta["roads"] = len(build_roads(meta, fetch_roads(lat, lon, half, log), out, log))
+    except Exception as e:  # roads are optional; the photo still shows them
+        log(f"Road surfaces unavailable ({e}); the satellite photo still shows the roads")
+
     json.dump(meta, open(f"{out}/meta.json", "w"))
     log(f"World {wid}: {size} m square, elevation {lo:.1f}–{hi:.1f} m")
     return meta
@@ -303,6 +349,110 @@ def height_at(meta, heights, x, y):
     c = (x + s / 2) / s * (res - 1)
     r = (s / 2 - y) / s * (res - 1)
     return float(bilinear(heights.reshape(res, res), np.array([c]), np.array([r]))[0])
+
+
+ROAD_TEX_M = 4.0  # one texture repeat covers 4 x 4 m, so concrete slab joints land every 4 m
+
+
+def surface_textures(out):
+    """Procedural close-up textures (free, no licence): concrete slabs, asphalt, packed dirt."""
+    rng = np.random.default_rng(7)
+    n = 512
+
+    def grain(base, amp, blur):
+        img = Image.fromarray(np.clip(base + rng.normal(0, amp, (n, n, 1)), 0, 255).astype(np.uint8).repeat(3, 2))
+        from PIL import ImageFilter
+        return np.asarray(img.filter(ImageFilter.GaussianBlur(blur)), dtype=np.float64)
+    c = grain(180, 22, 0.8) * np.array([1.0, 0.99, 0.95])
+    c[:3] *= 0.55  # transverse slab joint
+    c += rng.normal(0, 6, (1, 1, 1)) + np.linspace(-6, 6, n)[None, :, None]  # slight weathering across the slab
+    a = grain(72, 30, 0.6) * np.array([1.0, 1.0, 1.04])
+    d = grain(150, 28, 1.2) * np.array([1.0, 0.83, 0.62])
+    for name, arr in (("concrete", c), ("asphalt", a), ("dirt", d)):
+        Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).save(f"{out}/{name}.png")
+
+
+def road_surface(road, photo, size):
+    """concrete / asphalt / dirt: the mapped surface if it says unpaved, else the colour of the photo under the road
+    (cement roads look light grey from above). shortcut: colour guess; upgrade with OSM surface=* tags where mapped."""
+    if road["surface"] in UNPAVED or road["cls"] == "track":
+        return "dirt"
+    h, w = photo.shape[:2]
+    px = [photo[int((size / 2 - y) / size * (h - 1)), int((x + size / 2) / size * (w - 1))] for x, y in road["pts"]]
+    r, g, b = np.mean(px, 0)
+    lum, sat = (r + g + b) / 3, (max(r, g, b) - min(r, g, b)) / max(r, g, b, 1)
+    return "concrete" if lum > 135 and sat < 0.2 else "asphalt"
+
+
+def build_roads(meta, roads, out, log=print):
+    """Write roads.obj/.mtl: each road as a strip draped 3 cm over the terrain, UVs in metres for tiling."""
+    lat, lon, size, half = meta["lat"], meta["lon"], meta["size"], meta["size"] / 2
+    heights = np.fromfile(f"{out}/heights.bin", "<f4")
+    photo = np.asarray(Image.open(f"{out}/texture.jpg").convert("RGB"), dtype=np.float64)
+    groups = {"concrete": [], "asphalt": [], "dirt": []}
+    v, vt, kept = [], [], []
+    for i, rd in enumerate(roads):
+        enu = [to_enu(lat, lon, la, lo) for lo, la in rd["pts"]]
+        # densify to <= 2 m steps so the strip follows the ground, and keep only the part inside the field
+        dense = []
+        for (x0, y0), (x1, y1) in zip(enu, enu[1:]):
+            k = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / 2))
+            dense += [(x0 + (x1 - x0) * t / k, y0 + (y1 - y0) * t / k) for t in range(k)]
+        dense.append(enu[-1])
+        w = ROAD_W[rd["cls"]] / 2
+        runs, cur = [], []
+        for p in dense:
+            if abs(p[0]) < half - w and abs(p[1]) < half - w:
+                cur.append(p)
+            elif cur:
+                runs.append(cur)
+                cur = []
+        runs.append(cur)
+        for pts in (r for r in runs if len(r) > 1):
+            road = {**rd, "pts": pts}
+            mat = road_surface(road, photo, size)
+            kept.append({"pts": [[round(x, 2), round(y, 2)] for x, y in pts], "w": w * 2, "mat": mat})
+            lift = 0.03 + (i % 8) * 0.004  # distinct heights so crossing strips don't flicker
+            along, base = 0.0, len(v)
+            for j, (x, y) in enumerate(pts):
+                a, b = pts[max(j - 1, 0)], pts[min(j + 1, len(pts) - 1)]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                ln = math.hypot(dx, dy) or 1
+                nx, ny = -dy / ln * w, dx / ln * w
+                if j:
+                    along += math.hypot(x - pts[j - 1][0], y - pts[j - 1][1])
+                for sx in (-1, 1):
+                    px, py = x + sx * nx, y + sx * ny
+                    v.append((px, py, height_at(meta, heights, px, py) + lift))
+                    vt.append(((sx + 1) / 2 * w * 2 / ROAD_TEX_M, along / ROAD_TEX_M))
+            for j in range(len(pts) - 1):
+                q = base + 2 * j + 1  # OBJ indices start at 1
+                groups[mat] += [(q, q + 2, q + 1), (q + 1, q + 2, q + 3)]
+    surface_textures(out)
+    with open(f"{out}/roads.mtl", "w") as f:
+        for m in groups:
+            f.write(f"newmtl {m}\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nmap_Kd {m}.png\n\n")
+    with open(f"{out}/roads.obj", "w") as f:
+        f.write("mtllib roads.mtl\n")
+        f.writelines(f"v {x:.3f} {y:.3f} {z:.3f}\n" for x, y, z in v)
+        f.writelines(f"vt {a:.3f} {b:.3f}\n" for a, b in vt)
+        f.write("vn 0 0 1\n")
+        for m, tris in groups.items():
+            if tris:
+                f.write(f"usemtl {m}\n" + "".join(f"f {a}/{a}/1 {b}/{b}/1 {c}/{c}/1\n" for a, b, c in tris))
+    json.dump(kept, open(f"{out}/roads.json", "w"))
+    count = {m: sum(r["mat"] == m for r in kept) for m in groups}
+    log(f"Roads: {len(kept)} ({count['concrete']} cement, {count['asphalt']} asphalt, {count['dirt']} dirt)")
+    return kept
+
+
+def roads_sdf(meta):
+    d = f"{DATA}/worlds/{meta['id']}"
+    if not os.path.exists(f"{d}/roads.obj"):
+        return ""
+    # visual only: the robot drives on the heightmap, the strip just gives it the real road surface to see
+    return (f'<model name="roads"><static>true</static><link name="link"><visual name="v"><cast_shadows>false</cast_shadows>'
+            f'<geometry><mesh><uri>{d}/roads.obj</uri></mesh></geometry></visual></link></model>')
 
 
 def buildings_sdf(meta):
@@ -351,6 +501,7 @@ def world_sdf(meta, robot_sdf):
       <texture><diffuse>{d}/texture.jpg</diffuse><normal>{d}/normal.png</normal><size>{s}</size></texture>{hm}</heightmap></geometry></visual>
   </link></model>
   {buildings_sdf(meta)}
+  {roads_sdf(meta)}
   {robot_sdf}
 </world>
 </sdf>

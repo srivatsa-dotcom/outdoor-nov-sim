@@ -2,6 +2,7 @@
 import io, json, math, os, sys, tempfile, threading, unittest, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 import numpy as np
+from PIL import Image
 
 TMP = tempfile.mkdtemp()
 os.environ["DATA"] = TMP
@@ -97,6 +98,25 @@ class Buildings(unittest.TestCase):
         self.assertEqual(terrain.wkb_outer_rings(poly([outer, hole])), [outer])
         multi = struct.pack("<BII", 1, 6, 2) + poly([outer, hole]) + poly([hole])
         self.assertEqual(terrain.wkb_outer_rings(multi), [outer, hole])
+
+
+    def test_road_surfaces(self):
+        meta = fake_world("rworld")
+        d = f"{TMP}/worlds/rworld"
+        photo = Image.new("RGB", (200, 200), (60, 60, 62))          # dark asphalt everywhere...
+        photo.paste((190, 188, 182), (0, 0, 200, 100))               # ...light grey cement in the north half
+        photo.save(f"{d}/texture.jpg")
+        geo = lambda pts: [list(reversed(terrain.to_geo(46.8, -71.2, x, y))) for x, y in pts]
+        roads = [{"pts": geo([(-60, 50), (60, 50)]), "cls": "residential", "surface": ""},
+                 {"pts": geo([(-60, -50), (60, -50)]), "cls": "residential", "surface": ""},
+                 {"pts": geo([(0, -80), (0, -20)]), "cls": "track", "surface": ""},
+                 {"pts": geo([(-200, 0), (-150, 0)]), "cls": "residential", "surface": ""}]  # outside: dropped
+        kept = terrain.build_roads(meta, roads, d, log=lambda m: None)
+        self.assertEqual([r["mat"] for r in kept], ["concrete", "asphalt", "dirt"])
+        obj = open(f"{d}/roads.obj").read()
+        self.assertEqual(obj.count("\nf "), 2 * sum(len(r["pts"]) - 1 for r in kept))
+        self.assertTrue(all(os.path.exists(f"{d}/{m}.png") for m in ("concrete", "asphalt", "dirt")))
+        self.assertIn("roads.obj", terrain.world_sdf(meta, ""))
 
 
 class Robots(unittest.TestCase):
