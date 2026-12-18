@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field navigation simulator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="strip" id="strip"><span>Humble <b id="stH">checking…</b></span><span>Jazzy <b id="stJ">checking…</b></span><span>ROS link <b id="stRos">offline</b></span></div>
+<header>
+  <div>
+    <h1>Field navigation simulator</h1>
+    <p>Gazebo Harmonic on real terrain from where you stand, driven from the browser.</p>
+  </div>
+  <div class="seg" role="group" aria-label="ROS 2 distribution">
+    <button id="dHumble" data-d="humble">ROS 2 Humble</button><button id="dJazzy" data-d="jazzy">ROS 2 Jazzy</button>
+  </div>
+</header>
+<main>
+  <section class="stage">
+    <div class="tabs" role="tablist"><button id="vMap" class="on" role="tab">Map</button><button id="v3d" role="tab">3D terrain</button></div>
+    <div id="map"></div>
+    <div id="three" hidden><p class="empty" id="threeEmpty">Build the terrain to see it in 3D.</p></div>
+    <div class="hud" id="hud" hidden></div>
+  </section>
+  <aside>
+    <section>
+      <h2>1 · Field</h2>
+      <div class="row"><button id="locate" class="pri">Use my live location</button><a id="gmaps" class="btn" target="_blank" rel="noopener" hidden>Open in Google Maps</a></div>
+      <p class="note" id="locNote">Allow location access to pin where you are, or tap the map.</p>
+      <form id="pasteForm" class="row"><label class="sr" for="paste">Coordinates or Google Maps link</label>
+        <input id="paste" placeholder="46.81390, -71.20800 or a Google Maps link" autocomplete="off"><button>Pin</button></form>
+      <label class="line" for="size">Area <select id="size"><option value="100">100 m</option><option value="250">250 m</option><option value="500" selected>500 m</option><option value="1000">1 km</option><option value="2000">2 km</option></select></label>
+      <div class="row"><button id="build" class="pri" disabled>Build terrain here</button>
+        <label class="sr" for="worlds">Saved fields</label><select id="worlds"><option value="">Saved fields…</option></select></div>
+      <p class="note" id="worldNote"></p>
+    </section>
+    <section>
+      <h2>2 · Robot</h2>
+      <div class="cards" id="robots"></div>
+      <label class="upload btn" for="zip">Upload robot zip</label><input type="file" id="zip" accept=".zip" hidden>
+      <p class="note" id="zipNote">A zip with model.sdf or a .urdf, its meshes, and optional robot.yaml (see README).</p>
+    </section>
+    <section>
+      <h2>3 · Simulation</h2>
+      <div class="row"><button id="start" class="pri">Start in Gazebo</button><button id="stop">Stop</button></div>
+      <p class="note" id="simNote">Pick a field and a robot, then start.</p>
+      <details id="logBox"><summary>Gazebo log</summary><pre id="simLog"></pre></details>
+    </section>
+    <section>
+      <h2>4 · Control</h2>
+      <div class="tabs small" role="tablist" id="ctrlTabs">
+        <button data-c="joystick" class="on">Joystick</button><button data-c="levers">Levers</button><button data-c="buttons">Buttons</button><button data-c="text">Text</button>
+      </div>
+      <div class="ctrl" data-p="joystick">
+        <div class="joyrow"><div class="pad" id="pad" aria-label="Joystick: drag to drive"><div class="knob" id="knob"></div></div>
+          <div class="lever drone-only"><input type="range" id="joyClimb" min="-100" max="100" value="0" aria-label="Climb"><span>Climb</span></div></div>
+        <p class="note">Drag the stick. A USB or Bluetooth gamepad works too. Keys: W A S D, Q / E to climb.</p>
+      </div>
+      <div class="ctrl" data-p="levers" hidden>
+        <div class="levers">
+          <div class="lever"><input type="range" id="lvFwd" min="-100" max="100" value="0" aria-label="Forward lever"><span>Forward</span></div>
+          <div class="lever"><input type="range" id="lvTurn" min="-100" max="100" value="0" aria-label="Turn lever (up turns left)"><span>Turn left</span></div>
+          <div class="lever drone-only"><input type="range" id="lvClimb" min="-100" max="100" value="0" aria-label="Climb lever"><span>Climb</span></div>
+        </div>
+        <label class="line" for="spring">Levers spring back to zero <input type="checkbox" id="spring" checked></label>
+      </div>
+      <div class="ctrl" data-p="buttons" hidden>
+        <div class="dpad">
+          <button data-hold="f" style="grid-area:f">Forward</button><button data-hold="l" style="grid-area:l">Left</button>
+          <button id="bStop" style="grid-area:s">Stop</button><button data-hold="r" style="grid-area:r">Right</button><button data-hold="b" style="grid-area:b">Back</button>
+        </div>
+        <div class="row drone-only"><button data-hold="u">Up</button><button data-hold="d">Down</button></div>
+        <div class="row arms-only"><button data-cmd="wave">Wave</button><button data-cmd="arms 90">Arms up</button><button data-cmd="arms 0">Arms down</button></div>
+      </div>
+      <div class="ctrl" data-p="text" hidden>
+        <form id="textForm" class="row"><label class="sr" for="cmdIn">Command</label><input id="cmdIn" placeholder="forward 3" autocomplete="off"><button class="pri">Send</button></form>
+        <p class="note">forward 3 · back 2 · left 90 · right 45 · up 5 · down 2 · goto 46.8139, -71.208 · speed 1.2 · wave · arms 90 · stop</p>
+      </div>
+      <label class="line" for="goalMode">Tap the map to send a GPS goal <input type="checkbox" id="goalMode"></label>
+      <label class="line" for="vmax">Top speed <output id="vmaxOut">1.5 m/s</output></label>
+      <input type="range" id="vmax" min="0.2" max="5" step="0.1" value="1.5" aria-label="Top speed">
+    </section>
+    <section>
+      <h2>Telemetry</h2>
+      <dl id="tele"></dl>
+    </section>
+    <section>
+      <h2>Events</h2>
+      <ol id="log"></ol>
+    </section>
+  </aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/roslib@1.4.1/build/roslib.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

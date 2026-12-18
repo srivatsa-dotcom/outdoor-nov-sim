@@ -1,0 +1,8 @@
+# NVIDIA GPU for faster Gazebo rendering and lidar:
+# docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+x-gpu: &gpu
+  deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu, graphics]}]}}}
+  environment: [NVIDIA_DRIVER_CAPABILITIES=all]
+services:
+  humble: *gpu
+  jazzy: *gpu
