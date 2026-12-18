@@ -23,9 +23,18 @@
 </header>
 <main>
   <section class="stage">
-    <div class="tabs" role="tablist"><button id="vMap" class="on" role="tab">Map</button><button id="v3d" role="tab">3D terrain</button></div>
+    <div class="tabs" role="tablist"><button id="vMap" class="on" role="tab">Map</button><button id="v3d" role="tab">3D terrain</button><button id="vG3d" role="tab">Google 3D</button></div>
     <div id="map"></div>
     <div id="three" hidden><p class="empty" id="threeEmpty">Build the terrain to see it in 3D.</p></div>
+    <div id="g3d" hidden>
+      <form id="keyForm" class="keyform">
+        <h2>Google photorealistic 3D</h2>
+        <p>Paste a Google Maps Platform API key with the <b>Map Tiles API</b> enabled. Restrict it to <code>http://localhost:8080/*</code>. The key stays in this browser only.</p>
+        <div class="row"><label class="sr" for="gkey">Google API key</label><input id="gkey" type="password" autocomplete="off" placeholder="AIza…"><button class="pri">Show 3D city</button></div>
+        <p class="note">Google bills Map Tiles API use above its free monthly allowance. The robot here is drawn over Google's city; Gazebo's physics uses the building outlines from step 1.</p>
+      </form>
+      <div class="gtools" hidden><button id="gFollow">Follow robot</button><button id="gKey">Change key</button></div>
+    </div>
     <div class="hud" id="hud" hidden></div>
   </section>
   <aside>

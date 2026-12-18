@@ -86,6 +86,19 @@ class Buildings(unittest.TestCase):
         self.assertEqual((round(float(pose[0]), 2), round(float(pose[1]), 2)), (round(x, 2), round(y, 2)))
 
 
+    def test_wkb_rings(self):
+        import struct
+        def poly(rings):  # little-endian WKB polygon
+            out = struct.pack("<BII", 1, 3, len(rings))
+            for r in rings:
+                out += struct.pack("<I", len(r)) + b"".join(struct.pack("<dd", *p) for p in r)
+            return out
+        outer, hole = [(0, 0), (1, 0), (1, 1), (0, 0)], [(.2, .2), (.3, .2), (.3, .3), (.2, .2)]
+        self.assertEqual(terrain.wkb_outer_rings(poly([outer, hole])), [outer])
+        multi = struct.pack("<BII", 1, 6, 2) + poly([outer, hole]) + poly([hole])
+        self.assertEqual(terrain.wkb_outer_rings(multi), [outer, hole])
+
+
 class Robots(unittest.TestCase):
     def test_install_sdf_with_manifest(self):
         r = robots.install(make_zip({"rover/model.sdf": "<sdf version='1.9'><model name='x'/></sdf>",

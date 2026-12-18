@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl lsb-releas
     else \
       apt-get install -y --no-install-recommends ros-jazzy-ros-gz; \
     fi \
- && apt-get install -y --no-install-recommends ros-${ROS_DISTRO}-rosbridge-server \
+ && apt-get install -y --no-install-recommends ros-${ROS_DISTRO}-rosbridge-server python3-pip \
+ && PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-cache-dir "pyarrow>=14" \
  && rm -rf /var/lib/apt/lists/*
 COPY app /app
 RUN chmod +x /app/entrypoint.sh

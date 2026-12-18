@@ -84,8 +84,72 @@ OVERPASS = "https://overpass-api.de/api/interpreter"
 DEFAULT_BUILDING_H = 7.0  # shortcut: most OSM buildings here lack height tags; ~2 floors. Upgrade with a local building-height dataset.
 
 
+OVERTURE_BUCKET = "overturemaps-us-west-2"
+
+
+def overture_osm_like(lat, lon, half, log=print):
+    """Buildings from Overture Maps (OpenStreetMap + Google Open Buildings + Microsoft), shaped like an
+    Overpass answer so parse_buildings handles both. Reads only the parquet row groups that touch the square."""
+    import pyarrow.compute as pc
+    import pyarrow.dataset as ds
+    import pyarrow.fs as pafs
+    import xml.etree.ElementTree as ET
+    with urllib.request.urlopen(f"https://{OVERTURE_BUCKET}.s3.amazonaws.com/?list-type=2&prefix=release/&delimiter=/", timeout=30) as r:
+        root = ET.fromstring(r.read())
+    rel = sorted(e.text for e in root.iter() if e.tag.endswith("Prefix") and e.text and e.text.count("/") == 2)[-1]
+    (s, w), (n, e) = to_geo(lat, lon, -half, -half), to_geo(lat, lon, half, half)
+    path = f"{DATA}/cache/overture-{hashlib.sha1(f'{rel}{s}{w}{n}{e}'.encode()).hexdigest()}.json"
+    if os.path.exists(path):
+        return json.load(open(path))
+    log(f"Buildings: querying Overture Maps {rel.split('/')[1]} (about 30 s)")
+    d = ds.dataset(f"{OVERTURE_BUCKET}/{rel}theme=buildings/type=building/", format="parquet",
+                   filesystem=pafs.S3FileSystem(anonymous=True, region="us-west-2"))
+    f = ((pc.field("bbox", "xmin") < e) & (pc.field("bbox", "xmax") > w) & (pc.field("bbox", "ymin") < n) & (pc.field("bbox", "ymax") > s))
+    els = []
+    for row in d.to_table(filter=f, columns=["geometry", "height", "num_floors"]).to_pylist():
+        tags = {k: str(v) for k, v in (("height", row["height"]), ("building:levels", row["num_floors"])) if v}
+        els += [{"geometry": [{"lat": y, "lon": x} for x, y in ring], "tags": tags} for ring in wkb_outer_rings(row["geometry"])]
+    out = {"elements": els}
+    json.dump(out, open(path, "w"))
+    return out
+
+
+def wkb_outer_rings(b):
+    """Outer rings of a WKB Polygon or MultiPolygon, as lists of (lon, lat)."""
+    import struct
+    rings, pos = [], 0
+
+    def u32(o, le):
+        return struct.unpack_from("<I" if le else ">I", b, o)[0]
+
+    def polygon(o):
+        le = b[o] == 1
+        nr, o = u32(o + 5, le), o + 9
+        for k in range(nr):
+            npt = u32(o, le)
+            pts = struct.unpack_from(("<" if le else ">") + "d" * 2 * npt, b, o + 4)
+            if k == 0:
+                rings.append(list(zip(pts[0::2], pts[1::2])))
+            o += 4 + 16 * npt
+        return o
+    le = b[0] == 1
+    kind = u32(1, le) % 1000
+    if kind == 3:
+        polygon(pos)
+    elif kind == 6:
+        o = 9
+        for _ in range(u32(5, le)):
+            o = polygon(o)
+    return rings
+
+
 def fetch_buildings(lat, lon, half, log=print):
-    """OpenStreetMap building footprints in the square, as ENU polygons with heights."""
+    """Building footprints in the square as ENU polygons with heights: Overture Maps, else OpenStreetMap."""
+    os.makedirs(f"{DATA}/cache", exist_ok=True)
+    try:
+        return parse_buildings(overture_osm_like(lat, lon, half, log), lat, lon, half)
+    except Exception as e:
+        log(f"Overture Maps unavailable ({e}); using OpenStreetMap")
     (s, w), (n, e) = to_geo(lat, lon, -half, -half), to_geo(lat, lon, half, half)
     q = f'[out:json][timeout:90];way["building"]({s},{w},{n},{e});out geom;'
     data = urllib.parse.urlencode({"data": q}).encode()
@@ -213,7 +277,7 @@ def build(lat, lon, size, imagery=None, log=print):
     buildings = []
     try:
         buildings = fetch_buildings(lat, lon, half, log)
-        log(f"Buildings: {len(buildings)} from OpenStreetMap")
+        log(f"Buildings: {len(buildings)}")
     except Exception as e:  # buildings are optional; bare terrain still works
         log(f"Buildings unavailable ({e}); terrain only")
     json.dump(buildings, open(f"{out}/buildings.json", "w"))

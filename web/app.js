@@ -192,7 +192,7 @@ function onState(s) {
     ['Heading', hdg], ['Mode', { manual: 'Manual', auto: 'Autonomous', idle: 'Idle' }[s.mode] || '—'], ['To goal', s.dist != null ? fmt(s.dist, 0, ' m') : '—'], ['Obstacle ahead', s.front != null ? fmt(s.front, 1, ' m') : 'clear']];
   $('tele').replaceChildren(...rows.map(([k, v]) => { const d = document.createElement('div'), t = document.createElement('dt'), dd = document.createElement('dd'); t.textContent = k; dd.textContent = v; d.append(t, dd); return d }));
   const hud = $('hud'); hud.hidden = false; hud.textContent = `${cap(S.distro)} · ${{ manual: 'Manual', auto: 'Autonomous', idle: 'Idle' }[s.mode]} · ${fmt(s.speed, 1, ' m/s')} · ${s.msg || ''}`;
-  update3d(s);
+  update3d(s); updateG3d(s);
 }
 
 // ---------- controllers ----------
@@ -293,7 +293,7 @@ async function loadTerrain3d() {
     R3.terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex })); R3.scene.add(R3.terrain);
     R3.cam.position.set(-w.size * 0.45, w.range + w.size * 0.4, w.size * 0.55); R3.ctl.target.set(0, w.center_h, 0); R3.follow = true; R3.framed = false;
     $('threeEmpty').hidden = true;
-    loadBuildings3d(w, h);
+    S.heights = h; loadBuildings3d(w, h);
   } catch (e) { log(`3D terrain failed to load: ${e.message}`) }
 }
 async function loadBuildings3d(w, h) {
@@ -333,8 +333,60 @@ function onScan(m) {
     const ang = s.yaw + m.angle_min + i * m.angle_increment; a.set([s.x + r * Math.cos(ang), s.z + 0.5, -(s.y + r * Math.sin(ang))], i * 3) }
   R3.scan.geometry.attributes.position.needsUpdate = true;
 }
-const showView = v => { $('vMap').classList.toggle('on', v === 'map'); $('v3d').classList.toggle('on', v === '3d'); $('map').hidden = v !== 'map'; $('three').hidden = v !== '3d'; if (v === 'map') map.invalidateSize(); else { init3d(); R3 && (R3.follow = true) } };
-$('vMap').onclick = () => showView('map'); $('v3d').onclick = () => showView('3d');
+const showView = v => {
+  for (const [id, el, k] of [['vMap', 'map', 'map'], ['v3d', 'three', '3d'], ['vG3d', 'g3d', 'g3d']]) { $(id).classList.toggle('on', v === k); $(el).hidden = v !== k }
+  if (v === 'map') map.invalidateSize(); else if (v === '3d') { init3d(); R3 && (R3.follow = true) } else initG3d();
+};
+$('vMap').onclick = () => showView('map'); $('v3d').onclick = () => showView('3d'); $('vG3d').onclick = () => showView('g3d');
+
+// ---------- Google photorealistic 3D (browser only; Google's terms keep it out of Gazebo) ----------
+const CESIUM = 'https://cdn.jsdelivr.net/npm/cesium@1.121.0/Build/Cesium/';
+let G = null;
+const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('could not load ' + src)); document.head.append(s) });
+$('keyForm').onsubmit = e => { e.preventDefault(); const k = $('gkey').value.trim(); if (!/^[\w-]{20,}$/.test(k)) return log('That doesn’t look like a Google API key.'); store.set('gkey', k); $('gkey').value = ''; initG3d() };
+$('gKey').onclick = () => { store.set('gkey', ''); location.reload() };
+$('gFollow').onclick = () => { if (G) G.viewer.trackedEntity = G.viewer.trackedEntity ? undefined : G.bot; $('gFollow').classList.toggle('on', !!G?.viewer.trackedEntity) };
+async function initG3d() {
+  const key = store.get('gkey');
+  $('keyForm').hidden = !!key; if (!key || G) return;
+  let viewer;
+  try {
+    window.CESIUM_BASE_URL = CESIUM;
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = CESIUM + 'Widgets/widgets.css'; document.head.append(css);
+    if (!window.Cesium) { log('Loading Google 3D…'); await loadScript(CESIUM + 'Cesium.js') }
+    Cesium.GoogleMaps.defaultApiKey = key;
+    viewer = new Cesium.Viewer('g3d', { globe: false, baseLayer: false, baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+      navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false, infoBox: false, selectionIndicator: false });
+    viewer.scene.skyAtmosphere.show = true;
+    viewer.scene.primitives.add(await Cesium.createGooglePhotorealistic3DTileset(key));
+    const HR = Cesium.HeightReference, col = Cesium.Color.fromCssColorString;
+    const bot = viewer.entities.add({ position: Cesium.Cartesian3.fromDegrees(0, 0), show: false,
+      point: { pixelSize: 16, color: col('#34634f'), outlineColor: Cesium.Color.WHITE, outlineWidth: 3, heightReference: HR.RELATIVE_TO_3D_TILE, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: { text: 'robot', font: '600 14px Figtree, sans-serif', pixelOffset: new Cesium.Cartesian2(0, -22), fillColor: Cesium.Color.WHITE, outlineColor: col('#0d1a0f'), outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: HR.RELATIVE_TO_3D_TILE, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+    const goal = viewer.entities.add({ position: Cesium.Cartesian3.fromDegrees(0, 0), show: false,
+      point: { pixelSize: 12, color: Cesium.Color.WHITE, outlineColor: col('#0d1a0f'), outlineWidth: 2, heightReference: HR.CLAMP_TO_3D_TILE, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+    G = { viewer, bot, goal };
+    const c = S.state?.lat != null ? [S.state.lon, S.state.lat] : S.world ? [S.world.lon, S.world.lat] : S.pin ? [S.pin[1], S.pin[0]] : null;
+    if (c) viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(c[0], c[1] - 0.004, 900), orientation: { heading: 0, pitch: Cesium.Math.toRadians(-35) } });
+    document.querySelector('.gtools').hidden = false;
+    if (S.state) updateG3d(S.state);
+  } catch (e) {
+    // Cesium rejects with a RequestErrorEvent (statusCode + response) rather than an Error
+    const why = e?.message || (e?.statusCode ? `Google answered ${e.statusCode}${/key/i.test(String(e.response)) ? ' (API key refused)' : ''}` : String(e));
+    log(`Google 3D failed: ${why}. Check the key has the Map Tiles API enabled and allows http://localhost:8080/*.`);
+    if (viewer && !viewer.isDestroyed()) viewer.destroy();
+    G = null; store.set('gkey', ''); $('keyForm').hidden = false;
+  }
+}
+function updateG3d(s) {
+  if (!G || s.lat == null) return;
+  // height above the ground under the robot: the terrain grid gives ground level in the sim frame
+  let above = 1;
+  if (S.heights && S.world) { const w = S.world, n = w.res - 1, c = Math.round((s.x + w.size / 2) / w.size * n), r = Math.round((w.size / 2 - s.y) / w.size * n);
+    above = Math.max(1, s.z - (S.heights[Math.max(0, Math.min(n, r)) * w.res + Math.max(0, Math.min(n, c))] || 0) + 1) }
+  G.bot.position = Cesium.Cartesian3.fromDegrees(s.lon, s.lat, above); G.bot.show = true;
+  if (s.goal) { G.goal.position = Cesium.Cartesian3.fromDegrees(s.goal.lon, s.goal.lat); G.goal.show = true } else G.goal.show = false;
+}
 
 // ---------- distro switch ----------
 function setDistro(d) {
