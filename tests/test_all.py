@@ -1,6 +1,7 @@
 """Tests for everything that runs without Gazebo: python3 -m unittest discover tests"""
 import io, json, math, os, sys, tempfile, threading, unittest, urllib.request, zipfile
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
@@ -8,7 +9,7 @@ TMP = tempfile.mkdtemp()
 os.environ["DATA"] = TMP
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 import models, robots, sim, terrain  # noqa: E402
-from navigator import Controller  # noqa: E402
+from navigator import Controller, robot_transform  # noqa: E402
 
 
 def fake_world(wid="test_world", size=200, res=257):
@@ -170,6 +171,18 @@ def drive(ctl, steps=4000, dt=0.05, obstacle=None):
         if obstacle:
             assert math.hypot(obstacle[0] - x, obstacle[1] - y) > 0.75, "drove into the obstacle"
     return x, y, z, yaw
+
+
+class RobotTransform(unittest.TestCase):
+    def test_finds_robot_with_and_without_bridge_names(self):
+        def tfs(*names):
+            return [SimpleNamespace(child_frame_id=n) for n in names]
+        named = tfs("chassis", "robot")
+        self.assertIs(robot_transform(named), named[1])  # Humble bridge keeps names
+        unnamed = tfs("", "", "")
+        self.assertIs(robot_transform(unnamed), unnamed[0])  # Jazzy bridge drops them
+        self.assertIsNone(robot_transform(tfs("other")))
+        self.assertIsNone(robot_transform([]))
 
 
 class Navigation(unittest.TestCase):

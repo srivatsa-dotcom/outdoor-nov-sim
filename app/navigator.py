@@ -25,6 +25,15 @@ def clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+def robot_transform(transforms):
+    """The robot's transform, or None. Jazzy's ros_gz bridge drops all names; Gazebo lists models before links,
+    and the robot is the only non-static model in our worlds, so it is then the first entry."""
+    named = next((t for t in transforms if t.child_frame_id == "robot"), None)
+    if named or not transforms or any(t.child_frame_id for t in transforms):
+        return named
+    return transforms[0]
+
+
 class Controller:
     """Pure control logic, no ROS, so it can be tested on its own."""
 
@@ -232,11 +241,11 @@ def main(cfg_path):
             self.create_timer(0.05, self.tick)
 
         def on_poses(self, m):
-            for t in m.transforms:
-                if t.child_frame_id == "robot":
-                    q, p = t.transform.rotation, t.transform.translation
-                    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-                    ctl.set_pose(p.x, p.y, p.z, yaw, time.monotonic())
+            t = robot_transform(m.transforms)
+            if t:
+                q, p = t.transform.rotation, t.transform.translation
+                yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+                ctl.set_pose(p.x, p.y, p.z, yaw, time.monotonic())
 
         def on_cmd(self, m):
             try:
